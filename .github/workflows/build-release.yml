@@ -1,17 +1,14 @@
-
 name: Build & Release APK
 
 on:
   push:
     tags:
       - "v*"
-
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (optional, e.g. v1.0.0)"
+        description: "Release tag (e.g. v1.0.0)"
         required: false
-        type: string
         default: ""
 
 permissions:
@@ -19,115 +16,59 @@ permissions:
 
 jobs:
   build:
-    name: Build APK
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          cache-disabled: true
+          gradle-version: wrapper
 
-      - name: Build Release APK
-        shell: bash
+      - name: Build release APK
         run: |
-          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleRelease --no-daemon --stacktrace
-          else
-            gradle assembleRelease --no-daemon --stacktrace
-          fi
-
-      - name: Find and prepare APK
-        shell: bash
+      - name: Locate APK
+        id: apk
         run: |
-          set -euo pipefail
+          APK=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "path=$APK" >> $GITHUB_OUTPUT
+          ls -la app/build/outputs/apk/release/ || true
 
-          mkdir -p release
-
-          APK=$(find . -type f \
-            -path "*/build/outputs/apk/*" \
-            -name "*.apk" | head -n 1)
-
-          if [ -z "$APK" ]; then
-            echo "ERROR: APK not found!"
-            find . -type d -path "*/build/outputs/apk*" -print
-            exit 1
-          fi
-
-          cp "$APK" release/ZestyCaptureProxy.apk
-
-          echo "APK successfully generated:"
-          ls -lh release/
-
-      - name: Upload APK Artifact
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ZestyCaptureProxy-release
-          path: release/*.apk
-          if-no-files-found: error
-          retention-days: 7
+          path: app/build/outputs/apk/release/*.apk
 
   release:
-    name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
-
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-
     steps:
-      - name: Download APK Artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
           name: ZestyCaptureProxy-release
           path: release
-
-      - name: Determine Release Tag
-        id: release_tag
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-          EVENT_NAME: ${{ github.event_name }}
-          RUN_NUMBER: ${{ github.run_number }}
-        run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            TAG="${INPUT_TAG:-build-${RUN_NUMBER}}"
-          else
-            TAG="$REF_NAME"
-          fi
-
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Publish Release
+      - name: GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.release_tag.outputs.tag }}
-          name: Zesty Capture Proxy ${{ steps.release_tag.outputs.tag }}
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: Zesty Capture Proxy ${{ github.event.inputs.tag || github.ref_name }}
           body: |
-            ## Zesty Capture Proxy
+            ## Zesty Capture Proxy (`com.zesty.capture`)
 
-            Release APK for Zesty Capture Proxy.
-
-            ### Installation
-            1. Download the APK.
-            2. Install it on your Android device.
-            3. Grant required superuser permissions.
-            4. Configure the capture settings.
+            Root HTTP/HTTPS capture for a selected app. Sideload the APK, grant superuser,
+            install the CA (Settings tab), pick an app, start capture.
           files: release/*.apk
-          fail_on_unmatched_files: true
-          generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
